@@ -1,6 +1,6 @@
 # MCP.Core
 
-MCP 도구 서버의 HTTP 전송·JSON-RPC·컨트롤러 라우팅을 제공하는 .NET 10 클래스 라이브러리다. Dignus 1.4.3의 DI와 Dignus.Actor.Core 2.1.12의 요청 액터를 사용하며 ASP.NET Core·Avalonia·Eidolon App/Core에 의존하지 않는다. 독립 솔루션은 `MCP.Core.slnx`, 프로젝트는 `MCP.Core.csproj`, 기본 네임스페이스는 `MCP.Core`이며 공개 타입은 기능별 하위 네임스페이스에 둔다. 라이선스는 [MIT](LICENSE)다. Dignus.Actor.Core와 전이 의존성 Dignus.Actor.Abstractions도 [MIT](https://github.com/EomTaeWook/Dignus.ActorServer/blob/4ae7647d68a0594e04c9ae37e822be62ef686d05/LICENSE)다.
+MCP 도구 서버와 클라이언트를 제공하는 .NET 10 클래스 라이브러리다. 서버는 HTTP 요청과 컨트롤러 라우팅을 처리한다. 클라이언트는 STDIO와 Streamable HTTP로 서버에 연결해 도구를 조회하고 호출한다. Dignus 1.4.3의 DI와 Dignus.Actor.Core 2.1.12의 요청 액터를 사용하며 ASP.NET Core·Avalonia·Eidolon App/Core에 의존하지 않는다. 독립 솔루션은 `MCP.Core.slnx`, 프로젝트는 `MCP.Core.csproj`, 기본 네임스페이스는 `MCP.Core`이며 공개 타입은 기능별 하위 네임스페이스에 둔다. 라이선스는 [MIT](LICENSE)다. Dignus.Actor.Core와 전이 의존성 Dignus.Actor.Abstractions도 [MIT](https://github.com/EomTaeWook/Dignus.ActorServer/blob/4ae7647d68a0594e04c9ae37e822be62ef686d05/LICENSE)다.
 
 ## 연결
 
@@ -19,7 +19,41 @@ git submodule update --init --recursive
 </ItemGroup>
 ```
 
-독립 솔루션의 빌드 명령은 `dotnet build MCP.Core.slnx`다. 이번 분리 작업에서는 빌드·테스트·실행을 수행하지 않았다.
+독립 솔루션의 빌드 명령은 `dotnet build MCP.Core.slnx`다.
+
+## 클라이언트에서 도구 사용
+
+`MCP.Core.Client.McpClient` 한 인스턴스로 한 서버에 연결한다. `InitializeAsync`는 한 번만 호출한다. 같은 세션에서는 앞선 요청을 마친 뒤 다음 요청을 보낸다. 아래 코드는 호스트가 허용한 서버에서 `get_status` 도구를 확인하고 실행한다.
+
+```csharp
+using MCP.Core.Client;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+using CancellationTokenSource lifetime = new(TimeSpan.FromSeconds(15));
+using HttpClient http = new(new SocketsHttpHandler { AllowAutoRedirect = false });
+await using McpClient client = new(new Uri("http://127.0.0.1:8190/mcp"), http.SendAsync);
+await client.InitializeAsync("ExampleClient", "1.0", lifetime.Token);
+JsonObject tools = await client.ListToolsAsync(lifetime.Token);
+if (tools.ContainsKey("get_status") == true)
+{
+    JsonElement result = await client.CallToolAsync("get_status", new JsonObject(), lifetime.Token);
+    Console.WriteLine(result.GetRawText());
+}
+```
+
+STDIO를 사용할 때는 위의 HTTP 클라이언트와 `McpClient` 생성 두 줄을 다음 코드로 교체한다. 실행 파일과 인수는 호스트에서 선택한다.
+
+```csharp
+System.Diagnostics.ProcessStartInfo startInfo = new("ExampleServer.exe");
+startInfo.ArgumentList.Add("--stdio");
+await using McpClient client = new(startInfo);
+```
+
+- HTTP 요청별로 버전과 세션 헤더를 지정한다. 호출자가 전달한 HTTP 클라이언트의 기본 헤더를 바꾸지 않으며 호출자가 수명을 관리한다. 세션 ID를 받았으면 해제 시 DELETE를 요청한다. STDIO는 전용 `ProcessStartInfo`에 리디렉션과 인코딩을 설정한다. 초기화할 때 프로세스를 시작하고 해제할 때 표준 입력을 닫은 뒤 남은 프로세스를 종료한다.
+- 클라이언트는 `2025-11-25`로 초기화를 요청한다. `2025-06-18`, `2025-03-26`도 수락하며 STDIO는 `2024-11-05`까지 처리한다. 서버의 2026 요청별 추가 입력 방식과 샘플링은 이 클라이언트에서 사용하지 않는다.
+- 목록은 모든 페이지를 읽어 도구 이름별 정의를 반환한다. 호출은 `content`, `structuredContent`, `isError`를 포함한 결과 객체를 그대로 반환한다. JSON-RPC 오류는 예외로 전달한다. 호출 실패나 취소 시 자동으로 재전송하지 않는다.
+- 실행 파일, 환경 변수, 인증 헤더, 인증서와 접근 정책은 호스트에서 결정한다. 도구 실행을 승인한 뒤에만 `CallToolAsync`를 호출한다. 요청을 취소한 경우 작업이 끝난 뒤 연결을 해제한다.
 
 ## 도구 등록
 
@@ -101,7 +135,7 @@ await using McpHttpServer server = new McpHttpServer(new McpServerOptions
 
 같은 도구 핸들러가 공식 [dual-era 예제](https://github.com/modelcontextprotocol/typescript-sdk/tree/main/examples/dual-era)처럼 2025 초기화 방식과 2026 요청별 방식을 지원한다. `2026-07-28`의 `tools/call`은 공식 [Multi Round-Trip Requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr)를 사용하며 HTTP POST·JSON 응답으로 처리한다. 이 버전에서는 세션·독립 서버 JSON-RPC 요청을 만들지 않는다. 입력 요청 메서드는 `sampling/createMessage`로 제한하며 Sampling은 이 규격에서 비권장으로 지정됐으나 최소 12개월 유지되는 기능이다.
 
-기존 `Func<JsonObject, CancellationToken, Task<McpToolResult>>` 도구 생성자는 유지한다. 새 생성자는 `Func<JsonObject, McpToolCallContext, CancellationToken, Task<McpToolResult>>`를 받는다. `McpToolCallContext`는 해당 요청의 `IsModern`, `IsInputContinuation`, `SessionId`, `ClientCapabilities`, `InputResponses`, `RequestState`, `RequestId`, `AuthenticationScope`를 제공한다. JSON 속성은 요청에서 복사하며 getter도 사본을 반환하므로 호스트가 수정해 원래 기능 선언을 바꿀 수 없다. `AuthenticationScope`는 서버가 검증한 AccessToken의 SHA-256이며 무토큰 서버는 `anonymous`다. 원본 Bearer 토큰을 전달하지 않으며 클라이언트의 자기 신고 정보는 인증 판단에 쓰지 않는다.
+서버의 기존 `Func<JsonObject, CancellationToken, Task<McpToolResult>>` 도구 생성자는 유지한다. 새 생성자는 `Func<JsonObject, McpToolCallContext, CancellationToken, Task<McpToolResult>>`를 받는다. `McpToolCallContext`는 해당 요청의 `IsModern`, `IsInputContinuation`, `SessionId`, `ClientCapabilities`, `InputResponses`, `RequestState`, `RequestId`, `AuthenticationScope`를 제공한다. JSON 속성은 요청에서 복사하며 getter도 사본을 반환하므로 호스트가 수정해 원래 기능 선언을 바꿀 수 없다. `AuthenticationScope`는 서버가 검증한 AccessToken의 SHA-256이며 무토큰 서버는 `anonymous`다. 원본 Bearer 토큰을 전달하지 않으며 클라이언트의 자기 신고 정보는 인증 판단에 쓰지 않는다.
 
 호스트는 추가 입력이 필요할 때 `McpToolResult.InputRequired(inputRequests, requestState)`를 반환한다. 2026 응답은 `resultType`, `inputRequests`, 선택적인 `requestState`를 JSON-RPC 결과 바로 아래에 쓰고 일반 도구 content 안에 감싸지 않는다. 입력 요청은 비어 있지 않은 맵이며 각 항목의 `method` 문자열과 `params` 객체를 확인한다. 메서드가 `sampling/createMessage`가 아니거나 `ClientCapabilities.sampling` 객체가 없으면 프로토콜 오류로 거절한다. 2025에서는 정상 초기화를 마친 검증 세션도 필요하다. 생성 업무와 특징·이미지 처리의 의미는 호스트가 소유한다.
 
