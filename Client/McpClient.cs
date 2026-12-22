@@ -74,7 +74,7 @@ namespace MCP.Core.Client
                     _startInfo.StandardInputEncoding = new UTF8Encoding(false);
                     _startInfo.StandardOutputEncoding = Encoding.UTF8;
                     _process = Process.Start(_startInfo) ?? throw new IOException("The MCP server could not be started.");
-                    _standardError = _process.StandardError.BaseStream.CopyToAsync(Stream.Null);
+                    _standardError = Task.Factory.StartNew(DiscardStandardError, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
                 }
                 JsonObject parameters = new()
                 {
@@ -262,7 +262,7 @@ namespace MCP.Core.Client
                 while (true)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    string line = await _process.StandardOutput.ReadLineAsync(cancellationToken).AsTask().WaitAsync(cancellationToken).ConfigureAwait(false);
+                    string line = await Task.Factory.StartNew(ReadStandardOutputLine, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).WaitAsync(cancellationToken).ConfigureAwait(false);
                     if (line == null)
                     {
                         throw new EndOfStreamException("The MCP server closed its output.");
@@ -321,6 +321,16 @@ namespace MCP.Core.Client
                 }
             }
             throw new InvalidDataException("Missing MCP response.");
+        }
+
+        private void DiscardStandardError()
+        {
+            _process.StandardError.BaseStream.CopyTo(Stream.Null);
+        }
+
+        private string ReadStandardOutputLine()
+        {
+            return _process.StandardOutput.ReadLine();
         }
 
         private async Task<JsonElement> ReadMessageAsync(JsonElement message, int requestId, CancellationToken cancellationToken)
